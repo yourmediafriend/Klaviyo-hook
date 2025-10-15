@@ -1,0 +1,9 @@
+{
+	"name": "klaviyo-shopify-webhook",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vercel dev"
+	},
+	"dependencies": {}
+}
