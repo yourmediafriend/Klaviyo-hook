@@ -1,5 +1,0 @@
-{
-	"functions": {
-		"api/klaviyo-access.ts": { "runtime": "nodejs18.x" }
-	}
-}
