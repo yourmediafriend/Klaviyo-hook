@@ -1,54 +1,65 @@
-// Vercel serverless function for Klaviyo → Shopify tag sync
+// api/klaviyo-access.ts
+import type { VercelRequest, VercelResponse } from "@vercel/node";
+
 const SHOP = process.env.SHOPIFY_SHOP!;
 const TOKEN = process.env.SHOPIFY_TOKEN!;
 const HOOK_SECRET = process.env.WEBHOOK_TOKEN!;
-const API_VERSION = "2024-07"; // keep in sync with your store
+const API_VERSION = "2024-07";
 
-type Body = {
-	email?: string;
-	access_level?: "waitlist" | "level_1" | "level_2";
-};
-
-const levelToTag = (lvl: Body["access_level"]) =>
+type Access = "waitlist" | "level_1" | "level_2";
+const levelToTag = (lvl: Access) =>
 	lvl === "level_1" ? "level1" : lvl === "level_2" ? "level2" : "waitlist";
 
-export default async function handler(req: Request): Promise<Response> {
-	if (req.method !== "POST")
-		return new Response("Method Not Allowed", { status: 405 });
-	if (req.headers.get("x-webhook-token") !== HOOK_SECRET)
-		return new Response("Unauthorized", { status: 401 });
-
-	let body: Body;
+export default async function handler(req: VercelRequest, res: VercelResponse) {
 	try {
-		body = await req.json();
-	} catch {
-		return new Response("Bad JSON", { status: 400 });
-	}
+		if (req.method !== "POST")
+			return res.status(405).send("Method Not Allowed");
 
-	const email = (body.email || "").trim().toLowerCase();
-	const access = body.access_level;
-	if (!email || !access)
-		return new Response("Invalid payload", { status: 400 });
+		if (!SHOP || !TOKEN || !HOOK_SECRET) {
+			console.error("Missing envs", {
+				hasSHOP: !!SHOP,
+				hasTOKEN: !!TOKEN,
+				hasHOOK: !!HOOK_SECRET,
+			});
+			return res
+				.status(500)
+				.json({ error: "Missing environment variables" });
+		}
 
-	const desiredTag = levelToTag(access);
+		const tokenHeader =
+			(req.headers["x-webhook-token"] as string | undefined) ??
+			(req.headers["X-Webhook-Token"] as string | undefined);
+		if (tokenHeader !== HOOK_SECRET)
+			return res.status(401).send("Unauthorized");
 
-	try {
+		// Body parsing: Vercel gives you parsed object for JSON; if string, parse it.
+		const body =
+			typeof req.body === "string"
+				? JSON.parse(req.body)
+				: req.body || {};
+		const email = (body.email || "").trim().toLowerCase();
+		const access: Access | undefined = body.access_level;
+		if (!email || !access)
+			return res.status(400).json({ error: "Invalid payload" });
+
+		// Optional dry-run to bypass Shopify for testing
+		const isDry = (req.headers["x-dry-run"] as string | undefined) === "1";
+		if (isDry)
+			return res.status(200).json({ ok: true, email, access, dry: true });
+
+		const desiredTag = levelToTag(access);
+
 		const existing = await searchCustomerByEmail(email);
 		const id = existing?.id ?? (await createCustomer(email)).id;
 
-		// Replace with exactly one of our tags; preserve other unrelated tags if you need to
-		await setCustomerTags(id, [desiredTag]);
+		await setCustomerTags(id, [desiredTag]); // replace with exactly one tag
 
-		return new Response(
-			JSON.stringify({ ok: true, email, tag: desiredTag }),
-			{
-				status: 200,
-				headers: { "Content-Type": "application/json" },
-			}
-		);
+		return res
+			.status(200)
+			.json({ ok: true, email, tag: desiredTag, customerId: id });
 	} catch (e: any) {
-		console.error("webhook error", e?.message || e);
-		return new Response("Internal Error", { status: 500 });
+		console.error("klaviyo-access error", e?.stack || e?.message || e);
+		return res.status(500).send("Internal Error");
 	}
 }
 
@@ -58,12 +69,16 @@ async function shopify(path: string, init?: RequestInit) {
 		"X-Shopify-Access-Token": TOKEN,
 		"Content-Type": "application/json",
 	};
-	const res = await fetch(url, {
+	const resp = await fetch(url, {
 		...init,
-		headers: { ...headers, ...(init?.headers || {}) },
+		headers: { ...headers, ...(init?.headers || {}) } as any,
 	});
-	if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
-	return res.json();
+	const text = await resp.text();
+	if (!resp.ok) {
+		console.error("Shopify error", resp.status, text);
+		throw new Error(`Shopify ${resp.status}: ${text}`);
+	}
+	return text ? JSON.parse(text) : {};
 }
 
 async function searchCustomerByEmail(
@@ -72,7 +87,7 @@ async function searchCustomerByEmail(
 	const data = await shopify(
 		`/customers/search.json?query=${encodeURIComponent(`email:${email}`)}`
 	);
-	const c = data.customers?.[0];
+	const c = (data as any).customers?.[0];
 	if (!c) return null;
 	const tags = (c.tags || "")
 		.split(",")
@@ -86,12 +101,10 @@ async function createCustomer(email: string): Promise<{ id: number }> {
 		method: "POST",
 		body: JSON.stringify({ customer: { email, verified_email: true } }),
 	});
-	return { id: data.customer.id };
+	return { id: (data as any).customer.id };
 }
 
 async function setCustomerTags(id: number, tags: string[]) {
-	// If you must preserve unrelated tags:
-	//   fetch current tags, remove our three, then merge desired.
 	await shopify(`/customers/${id}.json`, {
 		method: "PUT",
 		body: JSON.stringify({ customer: { id, tags: tags.join(", ") } }),
