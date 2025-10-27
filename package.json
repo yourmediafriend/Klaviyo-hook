@@ -7,6 +7,6 @@
 	},
 	"dependencies": {},
 	"engines": {
-		"node": "20.x"
+		"node": "vercel/node@20.x"
 	}
 }
