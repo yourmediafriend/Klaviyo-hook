@@ -5,5 +5,8 @@
 	"scripts": {
 		"dev": "vercel dev"
 	},
-	"dependencies": {}
+	"dependencies": {},
+	"engines": {
+		"node": "20.x"
+	}
 }
