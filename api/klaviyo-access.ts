@@ -6,9 +6,7 @@ const TOKEN = process.env.SHOPIFY_TOKEN!;
 const HOOK_SECRET = process.env.WEBHOOK_TOKEN!;
 const API_VERSION = "2024-07";
 
-type Access = "waitlist" | "level_1" | "level_2";
-const levelToTag = (lvl: Access) =>
-	lvl === "level_1" ? "level1" : lvl === "level_2" ? "level2" : "waitlist";
+type Access = "level1" | "level2";
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
 	try {
@@ -38,7 +36,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 				? JSON.parse(req.body)
 				: req.body || {};
 		const email = (body.email || "").trim().toLowerCase();
-		const access: Access | undefined = body.access_level;
+		const access: Access | undefined =
+			body.access_level === "level1" || body.access_level === "level2"
+				? body.access_level
+				: undefined;
 		if (!email || !access)
 			return res.status(400).json({ error: "Invalid payload" });
 
@@ -47,16 +48,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 		if (isDry)
 			return res.status(200).json({ ok: true, email, access, dry: true });
 
-		const desiredTag = levelToTag(access);
-
 		const existing = await searchCustomerByEmail(email);
 		const id = existing?.id ?? (await createCustomer(email)).id;
 
-		await setCustomerTags(id, [desiredTag]); // replace with exactly one tag
+		await setCustomerTags(id, [access]); // replace with exactly one tag
 
 		return res
 			.status(200)
-			.json({ ok: true, email, tag: desiredTag, customerId: id });
+			.json({ ok: true, email, tag: access, customerId: id });
 	} catch (e: any) {
 		console.error("klaviyo-access error", e?.stack || e?.message || e);
 		return res.status(500).send("Internal Error");
